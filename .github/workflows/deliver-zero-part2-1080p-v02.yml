@@ -1,0 +1,68 @@
+name: Deliver verified Zero Document Part 2 1080p master v02
+on:
+  workflow_dispatch:
+    inputs:
+      part1_id:
+        required: true
+        type: string
+      part2_id:
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: zero-document-part2-master-delivery
+  cancel-in-progress: false
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install public Drive download client
+        run: python3 -m pip -q install gdown==5.2.0
+      - name: Restore exact original bytes and attach verified MP4
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PART1: ${{ inputs.part1_id }}
+          PART2: ${{ inputs.part2_id }}
+        run: |
+          python3 - <<'PY'
+          import os,re,json,hashlib,pathlib,urllib.request,urllib.parse,gdown
+          expected='bfe0252be367153cf3008df17145942e14ca3292b04cd1c9ed6145d8892bc577'
+          size=178257275
+          dest=pathlib.Path('FRAME_TALES_ZERO_DOCUMENT_PART2_1080p_v02.mp4')
+          with dest.open('wb') as target:
+              for i,k in enumerate(['PART1','PART2'],1):
+                  fid=os.environ[k];assert re.fullmatch(r'[A-Za-z0-9_-]+',fid)
+                  p=pathlib.Path(f'piece{i}.bin');gdown.download(id=fid,output=str(p),quiet=True)
+                  assert p.exists()
+                  with p.open('rb') as f:
+                      while True:
+                          block=f.read(1024*1024)
+                          if not block:break
+                          target.write(block)
+                  p.unlink()
+          assert dest.stat().st_size==size
+          assert hashlib.sha256(dest.read_bytes()).hexdigest()==expected
+          token=os.environ['GITHUB_TOKEN'];base='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']
+          def api(url):
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json'})
+              with urllib.request.urlopen(req,timeout=60) as r:return json.load(r)
+          release=api(base+'/releases/tags/zero-document-part2-master-v02-20261130')
+          asset=next((a for a in release['assets'] if a['name']==dest.name and a['size']==size),None)
+          if asset is None:
+              url=release['upload_url'].split('{')[0]+'?'+urllib.parse.urlencode({'name':dest.name})
+              with dest.open('rb') as f:
+                  req=urllib.request.Request(url,data=f,method='POST',headers={'Authorization':'Bearer '+token,'Content-Type':'video/mp4','Content-Length':str(size),'Accept':'application/vnd.github+json'})
+                  with urllib.request.urlopen(req,timeout=900) as r:asset=json.load(r)
+          assert asset['size']==size and asset['state']=='uploaded'
+          assert asset.get('digest')=='sha256:'+expected
+          receipt={'success':True,'download_url':asset['browser_download_url'],'release_url':release['html_url'],'sha256':expected,'github_digest':asset['digest'],'bytes':size,'original_bytes_verified':True,'reencoded':False}
+          pathlib.Path('Master_Delivery_Receipt.json').write_text(json.dumps(receipt,indent=2))
+          print('Original 1080p master delivered; SHA256 verified.')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: part2-master-delivery-receipt
+          path: Master_Delivery_Receipt.json
+          retention-days: 7
