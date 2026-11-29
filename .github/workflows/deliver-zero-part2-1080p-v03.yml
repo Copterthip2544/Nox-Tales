@@ -28,8 +28,8 @@ jobs:
         run: |
           python3 - <<'PY'
           import os,re,json,hashlib,pathlib,urllib.request,urllib.parse,gdown
-          expected='9ea097c8c662ddb664d51f6cc9557123b453735224af191b5cb4a6a38fdb4ec8'
-          size=179400170
+          expected='1db66750b713c452bce3af47ed584e9197dbb78be51bfab8a68b9de991832dff'
+          size=179335682
           dest=pathlib.Path('FRAME_TALES_ZERO_DOCUMENT_PART2_1080p_v03.mp4')
           with dest.open('wb') as target:
               for i,k in enumerate(['PART1','PART2'],1):
