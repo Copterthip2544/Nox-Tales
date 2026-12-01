@@ -1,0 +1,99 @@
+name: Deliver reviewed Lost and Found 1080p master privately
+on:
+  push:
+    paths:
+      - '.github/workflows/lost-found-delivery-f9d54135fc42f809f7c5c69a.yml'
+permissions:
+  contents: write
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Prepare one-time encrypted transfer
+        run: |
+          python3 -m pip -q install cryptography
+          python3 - <<'PY'
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric import rsa
+          from cryptography.hazmat.primitives import serialization
+          k=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+          Path('/tmp/transfer_private.pem').write_bytes(k.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+          Path('transfer_public.pem').write_bytes(k.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: lost-found-public-f9d54135fc42f809f7c5c69a
+          path: transfer_public.pem
+          retention-days: 1
+      - name: Verify exact master and keep delivery in private draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,time,base64,hashlib,re,subprocess
+          from pathlib import Path
+          from urllib.request import Request,urlopen
+          from urllib.error import HTTPError
+          from urllib.parse import quote
+          from cryptography.hazmat.primitives import serialization,hashes
+          from cryptography.hazmat.primitives.asymmetric import padding
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          rid='f9d54135fc42f809f7c5c69a';repo=os.environ['GITHUB_REPOSITORY'];token=os.environ['GH_TOKEN'];base='https://api.github.com/repos/'+repo
+          def api(url,data=None,method=None):
+              h={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json','Cache-Control':'no-cache'}
+              if data is not None:h['Content-Type']='application/json';data=json.dumps(data).encode()
+              with urlopen(Request(url,data=data,headers=h,method=method),timeout=120) as r:return json.load(r)
+          meta=None
+          for i in range(240):
+              try:meta=api(base+'/contents/.video_requests/'+rid+'.json');break
+              except HTTPError as e:
+                  if e.code!=404:raise
+              time.sleep(3)
+          if meta is None:raise TimeoutError('No encrypted delivery plan arrived')
+          e=json.loads(base64.b64decode(meta['content']))
+          private=serialization.load_pem_private_key(Path('/tmp/transfer_private.pem').read_bytes(),password=None)
+          k=private.decrypt(base64.b64decode(e['wrapped_key']),padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))
+          plan=json.loads(AESGCM(k).decrypt(base64.b64decode(e['nonce']),base64.b64decode(e['ciphertext']),rid.encode()))
+          assert re.fullmatch(r'[A-Za-z0-9_.-]+\.mp4',plan['filename']) and plan['size']<2*1024**3
+          dest=Path('/tmp')/plan['filename'];total=hashlib.sha256()
+          with dest.open('wb') as out:
+              for i,c in enumerate(plan['chunks']):
+                  part=Path('/tmp')/('transfer_'+str(i)+'.bin')
+                  try:
+                      with urlopen(c['download_url'],timeout=180) as source,part.open('wb') as f:
+                          while True:
+                              b=source.read(1024*1024)
+                              if not b:break
+                              f.write(b)
+                  except Exception:
+                      subprocess.run(['python3','-m','pip','-q','install','gdown==5.2.0'],check=True)
+                      import gdown
+                      gdown.download(id=c['drive_id'],output=str(part),quiet=True)
+                  assert part.stat().st_size==c['size'] and hashlib.sha256(part.read_bytes()).hexdigest()==c['sha256']
+                  with part.open('rb') as f:
+                      while True:
+                          b=f.read(1024*1024)
+                          if not b:break
+                          total.update(b);out.write(b)
+                  part.unlink()
+          assert dest.stat().st_size==plan['size'] and total.hexdigest()==plan['sha256']
+          if subprocess.run(['which','ffmpeg'],stdout=subprocess.DEVNULL).returncode:
+              subprocess.run(['sudo','apt-get','update','-qq'],check=True);subprocess.run(['sudo','apt-get','install','-y','ffmpeg'],check=True)
+          with open('/tmp/full_decode.log','w') as log:subprocess.run(['ffmpeg','-v','error','-xerror','-threads','2','-i',str(dest),'-f','null','-'],stderr=log,check=True)
+          tag='lost-found-full-review-'+rid
+          release=api(base+'/releases',{'tag_name':tag,'target_commitish':'main','name':'FRAME TALES — The Lost and Found — 1080p review','body':'Original full 1080p review master. Private draft: not publicly published. Freesound CC0 credits are supplied in the project Drive folder.','draft':True,'prerelease':False},'POST')
+          assert release['draft'] is True
+          upload=release['upload_url'].split('{')[0]+'?name='+quote(plan['filename'])
+          req=Request(upload,data=dest.read_bytes(),headers={'Authorization':'Bearer '+token,'Content-Type':'video/mp4','Content-Length':str(plan['size']),'Accept':'application/vnd.github+json'},method='POST')
+          with urlopen(req,timeout=900) as r:asset=json.load(r)
+          assert asset['state']=='uploaded' and asset['size']==plan['size'] and asset.get('digest')=='sha256:'+plan['sha256']
+          receipt={'success':True,'private_draft':True,'release_id':release['id'],'release_url':release['html_url'],'asset_id':asset['id'],'download_url':asset['browser_download_url'],'filename':asset['name'],'bytes':asset['size'],'sha256':plan['sha256'],'full_decode':'pass','reencoded':False}
+          Path('Master_Delivery_Receipt.json').write_text(json.dumps(receipt,indent=2));print('Verified original 1080p master stored in private draft; not published.')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: lost-found-delivery-receipt-f9d54135fc42f809f7c5c69a
+          path: Master_Delivery_Receipt.json
+          retention-days: 7
