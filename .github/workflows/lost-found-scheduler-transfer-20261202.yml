@@ -1,0 +1,45 @@
+name: Prepare private Lost and Found scheduler transfer
+on:
+  push:
+    paths:
+      - '.github/workflows/lost-found-scheduler-transfer-20261202.yml'
+permissions:
+  contents: read
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Prepare encrypted temporary media transfer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python -m pip -q install cryptography
+          python - <<'PY'
+          import os,json,base64
+          from pathlib import Path
+          from urllib.request import Request,build_opener,HTTPRedirectHandler
+          from urllib.error import HTTPError
+          from cryptography.hazmat.primitives import serialization,hashes
+          from cryptography.hazmat.primitives.asymmetric import padding
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):return None
+          req=Request('https://api.github.com/repos/Copterthip2544/Nox-Tales/releases/assets/818939570',headers={'Authorization':'Bearer '+os.environ['GITHUB_TOKEN'],'Accept':'application/octet-stream','X-GitHub-Api-Version':'2022-11-28','Cache-Control':'no-cache'})
+          try:
+              r=build_opener(NoRedirect()).open(req);raise RuntimeError('Expected asset redirect')
+          except HTTPError as e:
+              assert e.code==302
+              u=e.headers['Location']
+          assert u.startswith('https://release-assets.githubusercontent.com/')
+          pub=serialization.load_pem_public_key("-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwjm70iHyhQQqrMiqoo4i\njeBjf9FIHUCkZs0HmxVe0AmpsJqfdpEax4auUURAC88HCxnGicMPom5QYRp3kJ7r\n2DVOYfBK/tDBlq3JiUfXtlOSFHv3kYktSNFQqg/+TDpLvxpJDyRJioh20RvWpHvX\nAjwNqe350pxcRakBftuuiSO5q1gsrWa4deMizMnw6zXWlBZZboUszb0owHFH6BP7\nEAn+pY7RmUFgeQ2RzoCo/hPy/99c36a4lr0WDNtKaN6I4fkwbthIOBTsywXEjhhd\ndO6UsPiMVIXzdVK0eDWteI50Bwe4iRF2YYrSUMLRiPRIQ8XvS9WTYMYVFwR1DUtV\ntwIDAQAB\n-----END PUBLIC KEY-----".encode())
+          k=os.urandom(32);n=os.urandom(12);enc=lambda b:base64.b64encode(b).decode()
+          data={'key':enc(pub.encrypt(k,padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))),'nonce':enc(n),'data':enc(AESGCM(k).encrypt(n,u.encode(),b'schedule-lost-found'))}
+          Path('Encrypted_Media_Transfer.json').write_text(json.dumps(data))
+          print('Encrypted temporary transfer ready; release remains draft')
+          
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: lost-found-scheduler-transfer
+          path: Encrypted_Media_Transfer.json
+          retention-days: 1
