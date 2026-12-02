@@ -2,7 +2,7 @@ name: Serial parcel story voices
 on:
   push:
     paths:
-      - .github/workflows/parcel-20261205-4407c1efab06a7c74c38770f.yml
+      - .github/workflows/parcel-20261205-resume-4407c1efab06a7c74c38770f.yml
 permissions:
   contents: read
 jobs:
