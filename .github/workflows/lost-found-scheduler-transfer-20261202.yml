@@ -4,7 +4,7 @@ on:
     paths:
       - '.github/workflows/lost-found-scheduler-transfer-20261202.yml'
 permissions:
-  contents: read
+  contents: write
 jobs:
   transfer:
     runs-on: ubuntu-latest
