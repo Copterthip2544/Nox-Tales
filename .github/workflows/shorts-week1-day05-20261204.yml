@@ -1,0 +1,138 @@
+name: Frame Tales Short Week1 Day05 approved sequential voices
+on:
+  push:
+    paths:
+      - '.github/workflows/shorts-week1-day05-20261204.yml'
+permissions:
+  contents: read
+concurrency:
+  group: frame-tales-shorts-week1-sequential
+  cancel-in-progress: false
+jobs:
+  serial_voice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install audio tools
+        timeout-minutes: 5
+        run: |
+          command -v ffmpeg >/dev/null || { sudo timeout 150 apt-get -o Acquire::Retries=1 update; sudo timeout 90 apt-get -o Acquire::Retries=1 install -y ffmpeg; }
+          python3 -m pip --disable-pip-version-check install --timeout 30 --retries 2 cryptography==46.0.3 faster-whisper==1.2.1
+      - name: Create ephemeral request key
+        run: python3 scripts/shorts_week1_day05_worker.py setup
+      - name: Publish public key only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shorts-day05-request-public-key
+          path: request_public.pem
+          retention-days: 1
+      - name: Receive encrypted approved script
+        env:
+          REPO_READ_TOKEN: ${{ github.token }}
+        run: python3 scripts/shorts_week1_day05_worker.py receive
+      - name: Generate only NOX with Charon
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python3 scripts/shorts_week1_day05_worker.py synth 0
+      - name: Independently check NOX text and cue boundaries
+        run: python3 scripts/shorts_week1_day05_worker.py check 0
+      - name: Prepare NOX cue WAVs
+        run: python3 scripts/shorts_week1_day05_worker.py finalize 0
+      - name: Check isolated NOX cue WAVs
+        run: python3 scripts/shorts_week1_day05_worker.py isolated 0
+      - name: Encrypt NOX checkpoint
+        if: ${{ always() }}
+        run: python3 scripts/shorts_week1_day05_worker.py package 0
+      - name: Keep encrypted NOX checkpoint
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shorts-day05-NOX
+          path: encrypted-NOX-result.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Generate only MAY with Kore
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python3 scripts/shorts_week1_day05_worker.py synth 1
+      - name: Independently check MAY text and cue boundaries
+        run: python3 scripts/shorts_week1_day05_worker.py check 1
+      - name: Prepare MAY cue WAVs
+        run: python3 scripts/shorts_week1_day05_worker.py finalize 1
+      - name: Check isolated MAY cue WAVs
+        run: python3 scripts/shorts_week1_day05_worker.py isolated 1
+      - name: Encrypt MAY checkpoint
+        if: ${{ always() }}
+        run: python3 scripts/shorts_week1_day05_worker.py package 1
+      - name: Keep encrypted MAY checkpoint
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shorts-day05-MAY
+          path: encrypted-MAY-result.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Generate only TONG with Achird
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python3 scripts/shorts_week1_day05_worker.py synth 2
+      - name: Independently check TONG text and cue boundaries
+        run: python3 scripts/shorts_week1_day05_worker.py check 2
+      - name: Prepare TONG cue WAVs
+        run: python3 scripts/shorts_week1_day05_worker.py finalize 2
+      - name: Check isolated TONG cue WAVs
+        run: python3 scripts/shorts_week1_day05_worker.py isolated 2
+      - name: Encrypt TONG checkpoint
+        if: ${{ always() }}
+        run: python3 scripts/shorts_week1_day05_worker.py package 2
+      - name: Keep encrypted TONG checkpoint
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shorts-day05-TONG
+          path: encrypted-TONG-result.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Generate only DECH with Algenib
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python3 scripts/shorts_week1_day05_worker.py synth 3
+      - name: Independently check DECH text and cue boundaries
+        run: python3 scripts/shorts_week1_day05_worker.py check 3
+      - name: Prepare DECH cue WAVs
+        run: python3 scripts/shorts_week1_day05_worker.py finalize 3
+      - name: Check isolated DECH cue WAVs
+        run: python3 scripts/shorts_week1_day05_worker.py isolated 3
+      - name: Encrypt DECH checkpoint
+        if: ${{ always() }}
+        run: python3 scripts/shorts_week1_day05_worker.py package 3
+      - name: Keep encrypted DECH checkpoint
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shorts-day05-DECH
+          path: encrypted-DECH-result.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Generate only GRANDMA with Gacrux
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python3 scripts/shorts_week1_day05_worker.py synth 4
+      - name: Independently check GRANDMA text and cue boundaries
+        run: python3 scripts/shorts_week1_day05_worker.py check 4
+      - name: Prepare GRANDMA cue WAVs
+        run: python3 scripts/shorts_week1_day05_worker.py finalize 4
+      - name: Check isolated GRANDMA cue WAVs
+        run: python3 scripts/shorts_week1_day05_worker.py isolated 4
+      - name: Encrypt GRANDMA checkpoint
+        if: ${{ always() }}
+        run: python3 scripts/shorts_week1_day05_worker.py package 4
+      - name: Keep encrypted GRANDMA checkpoint
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shorts-day05-GRANDMA
+          path: encrypted-GRANDMA-result.json
+          if-no-files-found: ignore
+          retention-days: 14
