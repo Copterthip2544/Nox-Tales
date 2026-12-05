@@ -1,0 +1,117 @@
+name: Frame Tales Short Week1 Day06 approved sequential voices
+on:
+  push:
+    paths:
+      - '.github/workflows/shorts-week1-day06-20261204.yml'
+permissions:
+  contents: read
+concurrency:
+  group: frame-tales-shorts-week1-sequential
+  cancel-in-progress: false
+jobs:
+  serial_voice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install audio tools
+        timeout-minutes: 5
+        run: |
+          command -v ffmpeg >/dev/null || { sudo timeout 150 apt-get -o Acquire::Retries=1 update; sudo timeout 90 apt-get -o Acquire::Retries=1 install -y ffmpeg; }
+          python3 -m pip --disable-pip-version-check install --timeout 30 --retries 2 cryptography==46.0.3 faster-whisper==1.2.1
+      - name: Create ephemeral request key
+        run: python3 scripts/shorts_week1_day06_worker.py setup
+      - name: Publish public key only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shorts-day06-request-public-key
+          path: request_public.pem
+          retention-days: 1
+      - name: Receive encrypted approved script
+        env:
+          REPO_READ_TOKEN: ${{ github.token }}
+        run: python3 scripts/shorts_week1_day06_worker.py receive
+      - name: Generate only NOX with Charon
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python3 scripts/shorts_week1_day06_worker.py synth 0
+      - name: Independently check NOX text and cue boundaries
+        run: python3 scripts/shorts_week1_day06_worker.py check 0
+      - name: Prepare NOX cue WAVs
+        run: python3 scripts/shorts_week1_day06_worker.py finalize 0
+      - name: Check isolated NOX cue WAVs
+        run: python3 scripts/shorts_week1_day06_worker.py isolated 0
+      - name: Encrypt NOX checkpoint
+        if: ${{ always() }}
+        run: python3 scripts/shorts_week1_day06_worker.py package 0
+      - name: Keep encrypted NOX checkpoint
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shorts-day06-NOX
+          path: encrypted-NOX-result.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Generate only NAN with Kore
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python3 scripts/shorts_week1_day06_worker.py synth 1
+      - name: Independently check NAN text and cue boundaries
+        run: python3 scripts/shorts_week1_day06_worker.py check 1
+      - name: Prepare NAN cue WAVs
+        run: python3 scripts/shorts_week1_day06_worker.py finalize 1
+      - name: Check isolated NAN cue WAVs
+        run: python3 scripts/shorts_week1_day06_worker.py isolated 1
+      - name: Encrypt NAN checkpoint
+        if: ${{ always() }}
+        run: python3 scripts/shorts_week1_day06_worker.py package 1
+      - name: Keep encrypted NAN checkpoint
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shorts-day06-NAN
+          path: encrypted-NAN-result.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Generate only CHAI with Algieba
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python3 scripts/shorts_week1_day06_worker.py synth 2
+      - name: Independently check CHAI text and cue boundaries
+        run: python3 scripts/shorts_week1_day06_worker.py check 2
+      - name: Prepare CHAI cue WAVs
+        run: python3 scripts/shorts_week1_day06_worker.py finalize 2
+      - name: Check isolated CHAI cue WAVs
+        run: python3 scripts/shorts_week1_day06_worker.py isolated 2
+      - name: Encrypt CHAI checkpoint
+        if: ${{ always() }}
+        run: python3 scripts/shorts_week1_day06_worker.py package 2
+      - name: Keep encrypted CHAI checkpoint
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shorts-day06-CHAI
+          path: encrypted-CHAI-result.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Generate only THANA with Achird
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python3 scripts/shorts_week1_day06_worker.py synth 3
+      - name: Independently check THANA text and cue boundaries
+        run: python3 scripts/shorts_week1_day06_worker.py check 3
+      - name: Prepare THANA cue WAVs
+        run: python3 scripts/shorts_week1_day06_worker.py finalize 3
+      - name: Check isolated THANA cue WAVs
+        run: python3 scripts/shorts_week1_day06_worker.py isolated 3
+      - name: Encrypt THANA checkpoint
+        if: ${{ always() }}
+        run: python3 scripts/shorts_week1_day06_worker.py package 3
+      - name: Keep encrypted THANA checkpoint
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shorts-day06-THANA
+          path: encrypted-THANA-result.json
+          if-no-files-found: ignore
+          retention-days: 14
