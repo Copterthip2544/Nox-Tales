@@ -149,6 +149,32 @@ jobs:
               record['cue_alignment']=[{'cue_id':turn['cue_id'],'speaker':turn['speaker'],'voice':turn['voice'],'text':turn['text'],'start':0.0,'end':record['duration_seconds'],'method':'entire isolated single-cue audio; no internal cuts'}]
               record['alignment_status']='complete';save()
             manifest['status']='complete';manifest['alignment_status']='complete';save()
+            import difflib, unicodedata
+            def normal_text(value):
+              return ''.join(c for c in unicodedata.normalize('NFC',value) if c.isalnum() or unicodedata.category(c).startswith('M'))
+            report=[]
+            for item in manifest['samples']:
+              row={'id':item['id'],'expected':item['text'],'status':'review_required'}
+              try:
+                qa_model='gemini-2.5-flash'
+                instruction='ถอดคำพูดภาษาไทยที่ได้ยินจากเสียงนี้ตามจริงทุกคำ รวมคำซ้ำและคำเกิน ตอบเฉพาะคำถอดเสียง ห้ามแก้สำนวน ห้ามเดาจากบริบท ถ้าฟังไม่ได้ให้ระบุ [ฟังไม่ชัด]'
+                audio={'mimeType':'audio/flac','data':base64.b64encode((out/item['file']).read_bytes()).decode()}
+                request_body={'contents':[{'parts':[{'text':instruction},{'inlineData':audio}]}],'generationConfig':{'temperature':0,'thinkingConfig':{'thinkingBudget':0}}}
+                check_request=Request('https://generativelanguage.googleapis.com/v1beta/models/'+qa_model+':generateContent',data=json.dumps(request_body,ensure_ascii=False).encode(),headers={'x-goog-api-key':os.environ['GEMINI_API_KEY'],'Content-Type':'application/json'},method='POST')
+                with urlopen(check_request,timeout=45) as response:
+                  check_result=json.load(response)
+                candidates=check_result.get('candidates',[])
+                assert candidates and candidates[0].get('finishReason')=='STOP'
+                spoken=''.join(x.get('text','') for x in candidates[0]['content']['parts'] if not x.get('thought')).strip()
+                wanted,got=normal_text(item['text']),normal_text(spoken)
+                row.update(transcript=spoken,similarity=round(difflib.SequenceMatcher(None,wanted,got,autojunk=False).ratio(),4),status='transcript_matches' if wanted and wanted==got else 'review_required')
+              except Exception as exc:
+                row.update(status='transcription_unavailable',error_type=type(exc).__name__,http_status=getattr(exc,'code',None))
+              report.append(row)
+              (out/'Transcript_QA.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
+              print(item['id']+' transcript '+row['status'],flush=True)
+              time.sleep(1.5)
+
           except Exception as e:
             failed=True;detail=e.read(20000).decode(errors='replace') if isinstance(e,HTTPError) else '';manifest.update(status='stopped_without_retry',error_type=type(e).__name__,http_status=getattr(e,'code',None),provider_error_body=detail,error_message=str(e));save()
             print('Stopped without retry: '+type(e).__name__,flush=True)
