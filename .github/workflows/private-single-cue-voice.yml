@@ -39,7 +39,7 @@ jobs:
           (p/'request_private.pem').chmod(0o600)
           Path('request_public.pem').write_bytes(k.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo))
           import base64
-          print('NOX_PROBE_REQUEST_KEY=' + base64.b64encode(Path('request_public.pem').read_bytes()).decode())
+          print('::notice file=.github/workflows/private-single-cue-voice.yml,line=1,title=NOX probe public key::NOX_PROBE_REQUEST_KEY=' + base64.b64encode(Path('request_public.pem').read_bytes()).decode())
           PY
       - name: Publish only the ephemeral public key
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
