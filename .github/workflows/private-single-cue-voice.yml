@@ -2,6 +2,11 @@ name: Private single character production cues
 on:
   workflow_dispatch:
     inputs:
+      archive_audit:
+        description: Inspect only ZIP file names and voice mapping metadata
+        required: false
+        type: boolean
+        default: false
       public_key_run_id:
         description: Read only a public key from an existing test run
         required: false
@@ -17,7 +22,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.public_key_run_id || github.workflow }}
+  group: ${{ inputs.public_key_run_id || (inputs.archive_audit && format('zip-audit-{0}', inputs.request_id)) || github.workflow }}
   cancel-in-progress: false
 jobs:
   read_public_key:
@@ -107,74 +112,41 @@ jobs:
             key=private.decrypt(base64.b64decode(incoming['wrapped_key']),oaep)
             plain=AESGCM(key).decrypt(base64.b64decode(incoming['nonce']),base64.b64decode(incoming['ciphertext']),rid.encode())
             plan=json.loads(plain)
-            if plan['model']!='gemini-3.8-flash-tts' or not 1<=len(plan['samples'])<=31:raise ValueError('Invalid bounded plan')
-            assert {t['voice'] for t in plan['samples']} == {'Schedar'}, 'This run is reserved for Vincent'
-            for t in plan['samples']:
-              if t['voice'] not in {'Charon','Orus','Callirrhoe','Schedar','Erinome','Vindemiatrix','Rasalgethi','Iapetus','Gacrux','Algieba','Kore','Alnilam','Achird'} or not re.fullmatch('[A-Z0-9_]{1,40}',t['id']) or not 1<=len(t['text'])<=5000:raise ValueError('Invalid cue')
-            manifest.update(status='generating',model=plan['model'],request_id=rid);save()
-            for t in plan['samples']:
-              start=time.monotonic();record={**t,'status':'request_started'};manifest['samples'].append(record);save()
-              if t.get('existing_flac'):
-                import subprocess
-                file=out/(t['id']+'.flac');file.write_bytes(base64.b64decode(t['existing_flac'],validate=True))
-                seconds=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',str(file)]))
-                record.pop('existing_flac',None);record.update(status='complete',file=file.name,duration_seconds=seconds,sha256=hashlib.sha256(file.read_bytes()).hexdigest(),reused=True);save()
-                print(t['id']+' recovered without API call',flush=True);continue
-              turns=t.get('turns') or [{'text':t['text'],'style':t['style'],'speaker':'Voice','voice':t['voice']}]
-              voices={v['speaker']:v['voice'] for v in turns}
-              if len(turns)!=1 or len(voices)!=1:raise ValueError('Exactly one character and one cue per synthesis request required')
-              multi=len(set(voices.values()))>1
-              parts=[{'text':v['text'],'speech_metadata':dict(style=v['style'],**({'speaker':v['speaker']} if multi else {}))} for v in turns]
-              speech={'multiSpeakerVoiceConfig':{'speakerVoiceConfigs':[{'speaker':who,'voiceConfig':{'prebuiltVoiceConfig':{'voiceName':voice}}} for who,voice in voices.items()]}} if multi else {'voiceConfig':{'voice':t['voice']}}
-              payload={'contents':[{'role':'user','parts':parts}],'generationConfig':{'responseModalities':['AUDIO'],'speechConfig':speech}}
-              req=Request('https://generativelanguage.googleapis.com/v1beta/models/'+plan['model']+':generateContent',data=json.dumps(payload,ensure_ascii=False).encode(),headers={'x-goog-api-key':os.environ['GEMINI_API_KEY'],'Content-Type':'application/json'},method='POST')
-              with urlopen(req,timeout=180) as response:result=json.load(response)
-              cs=result.get('candidates',[])
-              if len(cs)!=1 or cs[0].get('finishReason')!='STOP':raise ValueError('Incomplete generation')
-              aa=[p['inlineData'] for p in cs[0].get('content',{}).get('parts',[]) if 'inlineData' in p]
-              if len(aa)!=1:raise ValueError('Expected one audio payload')
-              raw=base64.b64decode(aa[0]['data'],validate=True)
-              if raw[:4]!=b'RIFF' or raw[8:12]!=b'WAVE':raise ValueError('Expected WAV, refusing guessed PCM settings')
-              with wave.open(io.BytesIO(raw),'rb') as w:
-                seconds=w.getnframes()/w.getframerate()
-                if seconds<=0:raise ValueError('Empty audio')
-              import subprocess
-              wavfile=out/(t['id']+'.wav');wavfile.write_bytes(raw);file=out/(t['id']+'.flac')
-              subprocess.run(['ffmpeg','-v','error','-y','-i',str(wavfile),'-c:a','flac',str(file)],check=True)
-              wavfile.unlink()
-              record.update(status='complete',file=file.name,duration_seconds=seconds,sha256=hashlib.sha256(file.read_bytes()).hexdigest());save()
-              print(t['id']+' complete '+str(round(seconds,2))+' seconds',flush=True)
-              if t!=plan['samples'][-1]:time.sleep(max(0,14.5-(time.monotonic()-start)))
-            for record in manifest['samples']:
-              turn=record['turns'][0]
-              record['cue_alignment']=[{'cue_id':turn['cue_id'],'speaker':turn['speaker'],'voice':turn['voice'],'text':turn['text'],'start':0.0,'end':record['duration_seconds'],'method':'entire isolated single-cue audio; no internal cuts'}]
-              record['alignment_status']='complete';save()
-            manifest['status']='complete';manifest['alignment_status']='complete';save()
-
-
-            import difflib, unicodedata, subprocess
-            def normal_text(value):
-              return ''.join(c for c in unicodedata.normalize('NFC',value) if c.isalnum() or unicodedata.category(c).startswith('M'))
-            report=[]
-            subprocess.run(['python3','-m','pip','-q','install','faster-whisper==1.2.1'],check=True)
-            from faster_whisper import WhisperModel
-            transcriber=WhisperModel('small',device='cpu',compute_type='int8',cpu_threads=4)
-            for item in manifest['samples']:
-              row={'id':item['id'],'expected':item['text'],'status':'review_required'}
-              try:
-                import numpy as np
-                raw=subprocess.check_output(['ffmpeg','-v','error','-i',str(out/item['file']),'-ac','1','-ar','16000','-f','f32le','pipe:1'])
-                signal=np.frombuffer(raw,dtype=np.float32).copy()
-                segments, _ = transcriber.transcribe(signal,language='th',beam_size=4,condition_on_previous_text=False)
-                segments=list(segments)
-                spoken=' '.join(s.text.strip() for s in segments).strip()
-                wanted,got=normal_text(item['text']),normal_text(spoken)
-                row.update(transcript=spoken,similarity=round(difflib.SequenceMatcher(None,wanted,got,autojunk=False).ratio(),4),status='transcript_matches' if wanted and wanted==got else 'review_required')
-              except Exception as exc:
-                row.update(status='transcription_unavailable',error_type=type(exc).__name__,error_message=str(exc)[:240])
-              report.append(row)
-              (out/'Transcript_QA.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
-              print(item['id']+' transcript '+row['status'],flush=True)
+            from urllib.parse import urlparse
+            assert args.get('archive_audit') is True
+            file_url=plan['archive_url']
+            parsed=urlparse(file_url)
+            if parsed.scheme!='https' or not parsed.hostname.endswith('.oaiusercontent.com'):
+              raise ValueError('Unexpected provider download host')
+            with urlopen(Request(file_url),timeout=60) as f:
+              blob=f.read(100_000_001)
+            if len(blob)>100_000_000:
+              raise ValueError('Archive over size limit')
+            import collections
+            voices=collections.defaultdict(set)
+            files=[]
+            allowed={'Charon','Orus','Callirrhoe','Schedar','Erinome','Vindemiatrix','Rasalgethi','Iapetus','Gacrux','Algieba','Kore','Alnilam','Achird','Achernar','Leda','Algenib','Puck','Aoede','Fenrir','Zephyr','Sulafat','Despina','Pulcherrima','Sadachbia','Sadaltager','Zubenelgenubi','Laomedeia','Autonoe','Enceladus','Umbriel'}
+            def read_map(item):
+              if isinstance(item,list):
+                for child in item: read_map(child)
+              elif isinstance(item,dict):
+                who=item.get('actor') or item.get('speaker') or item.get('character')
+                voice=item.get('voice') or item.get('voiceName')
+                if isinstance(who,str) and len(who)<65 and isinstance(voice,str) and voice in allowed:
+                  voices[who].add(voice)
+                for k,v in item.items():
+                  if isinstance(v,str) and v in allowed and len(k)<65:
+                    voices[k].add(v)
+                  if isinstance(v,(dict,list)): read_map(v)
+            with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+              for item in archive.infolist():
+                name=item.filename
+                files.append(name)
+                if name.lower().endswith('.json') and item.file_size<2_000_000:
+                  try: read_map(json.loads(archive.read(item)))
+                  except (json.JSONDecodeError,UnicodeError): pass
+            (out/'archive_audit.json').write_text(json.dumps({'names':files,'voices':{k:sorted(v) for k,v in voices.items()}},ensure_ascii=False))
+            manifest['status']='complete';save()
           except Exception as e:
             failed=True;detail=e.read(20000).decode(errors='replace') if isinstance(e,HTTPError) else '';manifest.update(status='stopped_without_retry',error_type=type(e).__name__,http_status=getattr(e,'code',None),provider_error_body=detail,error_message=str(e));save()
             print('Stopped without retry: '+type(e).__name__,flush=True)
