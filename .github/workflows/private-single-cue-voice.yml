@@ -107,14 +107,13 @@ jobs:
             key=private.decrypt(base64.b64decode(incoming['wrapped_key']),oaep)
             plain=AESGCM(key).decrypt(base64.b64decode(incoming['nonce']),base64.b64decode(incoming['ciphertext']),rid.encode())
             plan=json.loads(plain)
-            if plan['model']!='gemini-3.8-flash-tts' or not 1<=len(plan['samples'])<=30:raise ValueError('Invalid bounded plan')
+            if plan['model']!='gemini-3.8-flash-tts' or not 1<=len(plan['samples'])<=31:raise ValueError('Invalid bounded plan')
+            assert {t['voice'] for t in plan['samples']} == {'Schedar'}, 'This run is reserved for Vincent'
             for t in plan['samples']:
               if t['voice'] not in {'Charon','Orus','Callirrhoe','Schedar','Erinome','Vindemiatrix','Rasalgethi','Iapetus','Gacrux','Algieba','Kore','Alnilam','Achird'} or not re.fullmatch('[A-Z0-9_]{1,40}',t['id']) or not 1<=len(t['text'])<=5000:raise ValueError('Invalid cue')
             manifest.update(status='generating',model=plan['model'],request_id=rid);save()
             for t in plan['samples']:
               start=time.monotonic();record={**t,'status':'request_started'};manifest['samples'].append(record);save()
-              if not t.get('existing_flac'): raise ValueError('This run checks existing audio only')
-              if not t.get('existing_flac'): raise ValueError('This run checks existing audio only')
               if t.get('existing_flac'):
                 import subprocess
                 file=out/(t['id']+'.flac');file.write_bytes(base64.b64decode(t['existing_flac'],validate=True))
@@ -182,8 +181,7 @@ jobs:
           finally:
             stream=io.BytesIO()
             with zipfile.ZipFile(stream,'w',zipfile.ZIP_DEFLATED) as z:
-              for f in [out/'Transcript_QA.json', mf]:
-                if f.exists(): z.writestr(f.name,f.read_bytes())
+              for f in sorted(out.glob('*')):z.writestr(f.name,f.read_bytes())
             key=secrets.token_bytes(32);nonce=secrets.token_bytes(12)
             envelope={'request_id':rid,'wrapped_key':base64.b64encode(public.encrypt(key,oaep)).decode(),'nonce':base64.b64encode(nonce).decode(),'ciphertext':base64.b64encode(AESGCM(key).encrypt(nonce,stream.getvalue(),rid.encode())).decode()}
             Path('encrypted-scene-result.json').write_text(json.dumps(envelope))
