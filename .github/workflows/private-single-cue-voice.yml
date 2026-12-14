@@ -114,6 +114,7 @@ jobs:
             for t in plan['samples']:
               start=time.monotonic();record={**t,'status':'request_started'};manifest['samples'].append(record);save()
               if not t.get('existing_flac'): raise ValueError('This run checks existing audio only')
+              if not t.get('existing_flac'): raise ValueError('This run checks existing audio only')
               if t.get('existing_flac'):
                 import subprocess
                 file=out/(t['id']+'.flac');file.write_bytes(base64.b64decode(t['existing_flac'],validate=True))
@@ -151,6 +152,7 @@ jobs:
               record['alignment_status']='complete';save()
             manifest['status']='complete';manifest['alignment_status']='complete';save()
 
+
             import difflib, unicodedata, subprocess
             def normal_text(value):
               return ''.join(c for c in unicodedata.normalize('NFC',value) if c.isalnum() or unicodedata.category(c).startswith('M'))
@@ -161,13 +163,16 @@ jobs:
             for item in manifest['samples']:
               row={'id':item['id'],'expected':item['text'],'status':'review_required'}
               try:
-                segments, _ = transcriber.transcribe(str(out/item['file']),language='th',beam_size=5,condition_on_previous_text=False,word_timestamps=True,hallucination_silence_threshold=1.5)
+                import numpy as np
+                raw=subprocess.check_output(['ffmpeg','-v','error','-i',str(out/item['file']),'-ac','1','-ar','16000','-f','f32le','pipe:1'])
+                signal=np.frombuffer(raw,dtype=np.float32).copy()
+                segments, _ = transcriber.transcribe(signal,language='th',beam_size=4,condition_on_previous_text=False)
                 segments=list(segments)
                 spoken=' '.join(s.text.strip() for s in segments).strip()
                 wanted,got=normal_text(item['text']),normal_text(spoken)
                 row.update(transcript=spoken,similarity=round(difflib.SequenceMatcher(None,wanted,got,autojunk=False).ratio(),4),status='transcript_matches' if wanted and wanted==got else 'review_required')
               except Exception as exc:
-                row.update(status='transcription_unavailable',error_type=type(exc).__name__)
+                row.update(status='transcription_unavailable',error_type=type(exc).__name__,error_message=str(exc)[:240])
               report.append(row)
               (out/'Transcript_QA.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
               print(item['id']+' transcript '+row['status'],flush=True)
