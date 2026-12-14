@@ -17,7 +17,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: private-single-character-cues-v03
+  group: ${{ inputs.public_key_run_id || github.workflow }}
   cancel-in-progress: false
 jobs:
   read_public_key:
