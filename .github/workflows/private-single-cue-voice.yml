@@ -38,6 +38,8 @@ jobs:
           (p/'request_private.pem').write_bytes(k.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
           (p/'request_private.pem').chmod(0o600)
           Path('request_public.pem').write_bytes(k.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo))
+          import base64
+          print('NOX_PROBE_REQUEST_KEY=' + base64.b64encode(Path('request_public.pem').read_bytes()).decode())
           PY
       - name: Publish only the ephemeral public key
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -70,7 +72,7 @@ jobs:
           def save():mf.write_text(json.dumps(manifest,ensure_ascii=False,indent=2))
           save();failed=False
           try:
-            url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/.voice_requests/'+rid+'.json?ref=main'
+            url='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/.voice_requests/'+rid+'.json?ref='+event['ref'].removeprefix('refs/heads/')
             incoming=None
             for attempt in range(120):
               req=Request(url,headers={'Authorization':'Bearer '+os.environ['REPO_READ_TOKEN'],'Accept':'application/vnd.github+json','Cache-Control':'no-cache'})
@@ -136,6 +138,9 @@ jobs:
             key=secrets.token_bytes(32);nonce=secrets.token_bytes(12)
             envelope={'request_id':rid,'wrapped_key':base64.b64encode(public.encrypt(key,oaep)).decode(),'nonce':base64.b64encode(nonce).decode(),'ciphertext':base64.b64encode(AESGCM(key).encrypt(nonce,stream.getvalue(),rid.encode())).decode()}
             Path('encrypted-scene-result.json').write_text(json.dumps(envelope))
+            encoded = base64.b64encode(json.dumps(envelope).encode()).decode()
+            for i in range(0, len(encoded), 2048):
+              print(f'NOX_PROBE_RESULT_{i//2048:05d}='+encoded[i:i+2048], flush=True)
           if failed:raise SystemExit(1)
           PY
       - name: Retain encrypted audio only
