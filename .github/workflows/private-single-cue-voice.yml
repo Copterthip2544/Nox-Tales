@@ -2,6 +2,10 @@ name: Private single character production cues
 on:
   workflow_dispatch:
     inputs:
+      public_key_run_id:
+        description: Read only a public key from an existing test run
+        required: false
+        type: string
       request_id:
         description: Nonsecret request identifier
         required: true
@@ -16,7 +20,24 @@ concurrency:
   group: private-single-character-cues-v03
   cancel-in-progress: false
 jobs:
+  read_public_key:
+    if: ${{ inputs.public_key_run_id != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+    steps:
+      - name: Read public key artifact from this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.public_key_run_id }}
+        run: |
+          [[ "$SOURCE_RUN" =~ ^[0-9]{1,20}$ ]]
+          gh run download "$SOURCE_RUN" -R "$GITHUB_REPOSITORY" -n scene-request-public-key -D "$RUNNER_TEMP/probe-key"
+          openssl pkey -pubin -in "$RUNNER_TEMP/probe-key/request_public.pem" -noout
+          echo "NOX_PROBE_REQUEST_KEY=$(base64 -w0 "$RUNNER_TEMP/probe-key/request_public.pem")"
   voice:
+    if: ${{ inputs.public_key_run_id == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
