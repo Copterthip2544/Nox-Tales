@@ -113,6 +113,7 @@ jobs:
             manifest.update(status='generating',model=plan['model'],request_id=rid);save()
             for t in plan['samples']:
               start=time.monotonic();record={**t,'status':'request_started'};manifest['samples'].append(record);save()
+              if not t.get('existing_flac'): raise ValueError('This run checks existing audio only')
               if t.get('existing_flac'):
                 import subprocess
                 file=out/(t['id']+'.flac');file.write_bytes(base64.b64decode(t['existing_flac'],validate=True))
@@ -149,39 +150,35 @@ jobs:
               record['cue_alignment']=[{'cue_id':turn['cue_id'],'speaker':turn['speaker'],'voice':turn['voice'],'text':turn['text'],'start':0.0,'end':record['duration_seconds'],'method':'entire isolated single-cue audio; no internal cuts'}]
               record['alignment_status']='complete';save()
             manifest['status']='complete';manifest['alignment_status']='complete';save()
-            import difflib, unicodedata
+
+            import difflib, unicodedata, subprocess
             def normal_text(value):
               return ''.join(c for c in unicodedata.normalize('NFC',value) if c.isalnum() or unicodedata.category(c).startswith('M'))
             report=[]
+            subprocess.run(['python3','-m','pip','-q','install','faster-whisper==1.2.1'],check=True)
+            from faster_whisper import WhisperModel
+            transcriber=WhisperModel('small',device='cpu',compute_type='int8',cpu_threads=4)
             for item in manifest['samples']:
               row={'id':item['id'],'expected':item['text'],'status':'review_required'}
               try:
-                qa_model='gemini-2.5-flash'
-                instruction='ถอดคำพูดภาษาไทยที่ได้ยินจากเสียงนี้ตามจริงทุกคำ รวมคำซ้ำและคำเกิน ตอบเฉพาะคำถอดเสียง ห้ามแก้สำนวน ห้ามเดาจากบริบท ถ้าฟังไม่ได้ให้ระบุ [ฟังไม่ชัด]'
-                audio={'mimeType':'audio/flac','data':base64.b64encode((out/item['file']).read_bytes()).decode()}
-                request_body={'contents':[{'parts':[{'text':instruction},{'inlineData':audio}]}],'generationConfig':{'temperature':0,'thinkingConfig':{'thinkingBudget':0}}}
-                check_request=Request('https://generativelanguage.googleapis.com/v1beta/models/'+qa_model+':generateContent',data=json.dumps(request_body,ensure_ascii=False).encode(),headers={'x-goog-api-key':os.environ['GEMINI_API_KEY'],'Content-Type':'application/json'},method='POST')
-                with urlopen(check_request,timeout=45) as response:
-                  check_result=json.load(response)
-                candidates=check_result.get('candidates',[])
-                assert candidates and candidates[0].get('finishReason')=='STOP'
-                spoken=''.join(x.get('text','') for x in candidates[0]['content']['parts'] if not x.get('thought')).strip()
+                segments, _ = transcriber.transcribe(str(out/item['file']),language='th',beam_size=5,condition_on_previous_text=False,word_timestamps=True,hallucination_silence_threshold=1.5)
+                segments=list(segments)
+                spoken=' '.join(s.text.strip() for s in segments).strip()
                 wanted,got=normal_text(item['text']),normal_text(spoken)
                 row.update(transcript=spoken,similarity=round(difflib.SequenceMatcher(None,wanted,got,autojunk=False).ratio(),4),status='transcript_matches' if wanted and wanted==got else 'review_required')
               except Exception as exc:
-                row.update(status='transcription_unavailable',error_type=type(exc).__name__,http_status=getattr(exc,'code',None))
+                row.update(status='transcription_unavailable',error_type=type(exc).__name__)
               report.append(row)
               (out/'Transcript_QA.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
               print(item['id']+' transcript '+row['status'],flush=True)
-              time.sleep(1.5)
-
           except Exception as e:
             failed=True;detail=e.read(20000).decode(errors='replace') if isinstance(e,HTTPError) else '';manifest.update(status='stopped_without_retry',error_type=type(e).__name__,http_status=getattr(e,'code',None),provider_error_body=detail,error_message=str(e));save()
             print('Stopped without retry: '+type(e).__name__,flush=True)
           finally:
             stream=io.BytesIO()
             with zipfile.ZipFile(stream,'w',zipfile.ZIP_DEFLATED) as z:
-              for f in sorted(out.glob('*')):z.writestr(f.name,f.read_bytes())
+              for f in [out/'Transcript_QA.json', mf]:
+                if f.exists(): z.writestr(f.name,f.read_bytes())
             key=secrets.token_bytes(32);nonce=secrets.token_bytes(12)
             envelope={'request_id':rid,'wrapped_key':base64.b64encode(public.encrypt(key,oaep)).decode(),'nonce':base64.b64encode(nonce).decode(),'ciphertext':base64.b64encode(AESGCM(key).encrypt(nonce,stream.getvalue(),rid.encode())).decode()}
             Path('encrypted-scene-result.json').write_text(json.dumps(envelope))
