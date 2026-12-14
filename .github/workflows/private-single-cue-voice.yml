@@ -112,41 +112,86 @@ jobs:
             key=private.decrypt(base64.b64decode(incoming['wrapped_key']),oaep)
             plain=AESGCM(key).decrypt(base64.b64decode(incoming['nonce']),base64.b64decode(incoming['ciphertext']),rid.encode())
             plan=json.loads(plain)
-            from urllib.parse import urlparse
-            assert str(args.get('archive_audit')).lower()=='true'
-            file_url=plan['archive_url']
-            parsed=urlparse(file_url)
-            if parsed.scheme!='https' or not parsed.hostname.endswith('.oaiusercontent.com'):
-              raise ValueError('Unexpected provider download host')
-            with urlopen(Request(file_url),timeout=60) as f:
-              blob=f.read(100_000_001)
-            if len(blob)>100_000_000:
-              raise ValueError('Archive over size limit')
-            import collections
-            voices=collections.defaultdict(set)
-            files=[]
-            allowed={'Charon','Orus','Callirrhoe','Schedar','Erinome','Vindemiatrix','Rasalgethi','Iapetus','Gacrux','Algieba','Kore','Alnilam','Achird','Achernar','Leda','Algenib','Puck','Aoede','Fenrir','Zephyr','Sulafat','Despina','Pulcherrima','Sadachbia','Sadaltager','Zubenelgenubi','Laomedeia','Autonoe','Enceladus','Umbriel'}
-            def read_map(item):
-              if isinstance(item,list):
-                for child in item: read_map(child)
-              elif isinstance(item,dict):
-                who=item.get('actor') or item.get('speaker') or item.get('character')
-                voice=item.get('voice') or item.get('voiceName')
-                if isinstance(who,str) and len(who)<65 and isinstance(voice,str) and voice in allowed:
-                  voices[who].add(voice)
-                for k,v in item.items():
-                  if isinstance(v,str) and v in allowed and len(k)<65:
-                    voices[k].add(v)
-                  if isinstance(v,(dict,list)): read_map(v)
-            with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-              for item in archive.infolist():
-                name=item.filename
-                files.append(name)
-                if name.lower().endswith('.json') and item.file_size<2_000_000:
-                  try: read_map(json.loads(archive.read(item)))
-                  except (json.JSONDecodeError,UnicodeError): pass
-            (out/'archive_audit.json').write_text(json.dumps({'names':files,'voices':{k:sorted(v) for k,v in voices.items()}},ensure_ascii=False))
-            manifest['status']='complete';save()
+            import difflib, subprocess, unicodedata
+            subprocess.run(['python3','-m','pip','-q','install','faster-whisper==1.2.1'],check=True)
+            import numpy as np
+            from faster_whisper import WhisperModel
+
+            fixed={'DAN':'Orus','MAY':'Kore','ELE':'Gacrux','CRO':'Algieba','LAW':'Achird','LIA':'Vindemiatrix','RUT':'Callirrhoe','INV':'Iapetus','DIR':'Erinome','CST':'Achernar'}
+            assert plan['model']=='gemini-3.8-flash-tts' and [a['code'] for a in plan['actors']]==list(fixed)
+            assert len({c['id'] for a in plan['actors'] for c in a['cues']})==sum(len(a['cues']) for a in plan['actors'])
+            model=WhisperModel('small',device='cpu',compute_type='int8',cpu_threads=4)
+
+            def normalize(t):
+              return ''.join(c for c in unicodedata.normalize('NFC',t) if c.isalnum() or unicodedata.category(c).startswith('M'))
+
+            def voice_one(cue, actor, attempt=1):
+              assert cue['voice']==actor['voice']==fixed[actor['code']] and cue['speaker']==actor['name']
+              assert re.fullmatch(r'MDP2_SC\d{2}_[A-Z]{3}_\d{3}',cue['id']) and 1<=len(cue['text'])<=4000
+              started=time.monotonic()
+              style=cue['style']
+              if attempt==2:
+                style+=' Prioritize clear articulation of every word. Pause naturally at phrase boundaries without extending the pauses.'
+              payload={'contents':[{'role':'user','parts':[{'text':cue['text'],'speech_metadata':{'style':style}}]}],
+                       'generationConfig':{'responseModalities':['AUDIO'],'speechConfig':{'voiceConfig':{'voice':actor['voice']}}}}
+              r=Request('https://generativelanguage.googleapis.com/v1beta/models/'+plan['model']+':generateContent',data=json.dumps(payload,ensure_ascii=False).encode(),headers={'x-goog-api-key':os.environ['GEMINI_API_KEY'],'Content-Type':'application/json'},method='POST')
+              with urlopen(r,timeout=180) as response:
+                data=json.load(response)
+              cs=data['candidates']
+              assert len(cs)==1 and cs[0]['finishReason']=='STOP'
+              parts=[p['inlineData']['data'] for p in cs[0]['content']['parts'] if 'inlineData' in p]
+              assert len(parts)==1
+              raw_audio=base64.b64decode(parts[0],validate=True)
+              assert raw_audio[:4]==b'RIFF' and raw_audio[8:12]==b'WAVE'
+              with wave.open(io.BytesIO(raw_audio),'rb') as audio_in:
+                duration=audio_in.getnframes()/audio_in.getframerate()
+                assert 0<duration<120
+              suffix='' if attempt==1 else '_T2'
+              wav=out/(cue['id']+suffix+'.wav')
+              flac=out/(cue['id']+suffix+'.flac')
+              wav.write_bytes(raw_audio)
+              subprocess.run(['ffmpeg','-v','error','-xerror','-i',str(wav),'-c:a','flac',str(flac)],check=True)
+              wav.unlink()
+              sample_bytes=subprocess.check_output(['ffmpeg','-v','error','-xerror','-i',str(flac),'-ac','1','-ar','16000','-f','f32le','pipe:1'])
+              audio=np.frombuffer(sample_bytes,dtype=np.float32).copy()
+              assert len(audio)>0 and np.isfinite(audio).all()
+              segments,_=model.transcribe(audio,language='th',beam_size=4,condition_on_previous_text=False)
+              transcript=' '.join(s.text.strip() for s in segments)
+              goal,heard=normalize(cue['text']),normalize(transcript)
+              ratio=difflib.SequenceMatcher(None,goal,heard,autojunk=False).ratio()
+              record={**cue,'file':flac.name,'status':'complete','duration_seconds':duration,'sha256':hashlib.sha256(flac.read_bytes()).hexdigest(),
+                      'transcript':transcript,'similarity':round(ratio,4),'text_status':'transcript_matches' if goal==heard else 'review_required','attempt':attempt}
+              manifest['samples'].append(record)
+              save()
+              print(cue['id']+' generated and transcribed '+str(round(duration,2))+'s',flush=True)
+              time.sleep(max(0,14.5-(time.monotonic()-started)))
+              return record
+
+            manifest.update(model=plan['model'],status='generating',actors=[])
+            save()
+            for actor in plan['actors']:
+              assert actor['voice']==fixed[actor['code']]
+              stats={'actor':actor['name'],'code':actor['code'],'voice':actor['voice'],'status':'generating','selected':[]}
+              manifest['actors'].append(stats)
+              save()
+              for i,cue in enumerate(actor['cues']):
+                take=voice_one(cue,actor)
+                if (i==0 and actor['audition_required'] and take['similarity']<.7) or (len(normalize(cue['text']))>=35 and take['similarity']<.63):
+                  alt=voice_one(cue,actor,2)
+                  take=max((take,alt),key=lambda item:item['similarity'])
+                stats['selected'].append(take['file'])
+                if i==0 and actor['audition_required']:
+                  stats['audition_text_check']='review_required' if take['similarity']<.7 else 'substantial_match'
+                  save()
+                  if take['similarity']<.7:
+                    stats['status']='awaiting_audition_review'
+                    save()
+                    raise ValueError('Audition check remains uncertain; retained both takes')
+              stats['status']='generated_and_transcribed'
+              save()
+              print(actor['code']+' completed all isolated cues and transcript checks',flush=True)
+            manifest['status']='complete'
+            save()
           except Exception as e:
             failed=True;detail=e.read(20000).decode(errors='replace') if isinstance(e,HTTPError) else '';manifest.update(status='stopped_without_retry',error_type=type(e).__name__,http_status=getattr(e,'code',None),provider_error_body=detail,error_message=str(e));save()
             print('Stopped without retry: '+type(e).__name__,flush=True)
