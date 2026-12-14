@@ -113,7 +113,7 @@ jobs:
             plain=AESGCM(key).decrypt(base64.b64decode(incoming['nonce']),base64.b64decode(incoming['ciphertext']),rid.encode())
             plan=json.loads(plain)
             from urllib.parse import urlparse
-            assert args.get('archive_audit') is True
+            assert str(args.get('archive_audit')).lower()=='true'
             file_url=plan['archive_url']
             parsed=urlparse(file_url)
             if parsed.scheme!='https' or not parsed.hostname.endswith('.oaiusercontent.com'):
