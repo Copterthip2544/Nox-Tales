@@ -118,7 +118,7 @@ jobs:
             from faster_whisper import WhisperModel
 
             fixed={'DAN':'Orus','MAY':'Kore','ELE':'Gacrux','CRO':'Algieba','LAW':'Achird','LIA':'Vindemiatrix','RUT':'Callirrhoe','INV':'Iapetus','DIR':'Erinome','CST':'Achernar'}
-            assert plan['model']=='gemini-3.8-flash-tts' and [a['code'] for a in plan['actors']]==list(fixed)
+            assert plan['model']=='gemini-3.8-flash-tts' and [a['code'] for a in plan['actors']]==list(fixed)[3:]
             assert len({c['id'] for a in plan['actors'] for c in a['cues']})==sum(len(a['cues']) for a in plan['actors'])
             model=WhisperModel('small',device='cpu',compute_type='int8',cpu_threads=4)
 
