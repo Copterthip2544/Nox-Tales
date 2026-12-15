@@ -2,6 +2,11 @@ name: Private single character production cues
 on:
   workflow_dispatch:
     inputs:
+      relay_result:
+        description: Relay an encrypted result already produced by this repository
+        required: false
+        type: boolean
+        default: false
       archive_audit:
         description: Inspect only ZIP file names and voice mapping metadata
         required: false
@@ -25,8 +30,35 @@ concurrency:
   group: ${{ inputs.public_key_run_id || (inputs.archive_audit && format('zip-audit-{0}', inputs.request_id)) || github.workflow }}
   cancel-in-progress: false
 jobs:
+  relay:
+    if: ${{ inputs.relay_result && inputs.public_key_run_id != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    strategy:
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - name: Read encrypted result from this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.public_key_run_id }}
+          PART: ${{ matrix.part }}
+        run: |
+          [[ "$SOURCE_RUN" =~ ^[0-9]{1,20}$ ]]
+          gh run download "$SOURCE_RUN" -R "$GITHUB_REPOSITORY" -n encrypted-scene-result -D "$RUNNER_TEMP/voice-relay"
+          python3 - <<'PYRELAY'
+          import base64, os
+          from pathlib import Path
+          data=base64.b64encode((Path(os.environ['RUNNER_TEMP'])/'voice-relay'/'encrypted-scene-result.json').read_bytes()).decode()
+          pieces=[data[i:i+2048] for i in range(0,len(data),2048)]
+          for i, piece in enumerate(pieces):
+            if i%4 == int(os.environ['PART']):
+              print(f'MD2_RELAY_{i:06d}={piece}')
+          PYRELAY
   read_public_key:
-    if: ${{ inputs.public_key_run_id != '' }}
+    if: ${{ inputs.public_key_run_id != '' && !inputs.relay_result }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -42,7 +74,7 @@ jobs:
           openssl pkey -pubin -in "$RUNNER_TEMP/probe-key/request_public.pem" -noout
           echo "NOX_PROBE_REQUEST_KEY=$(base64 -w0 "$RUNNER_TEMP/probe-key/request_public.pem")"
   voice:
-    if: ${{ inputs.public_key_run_id == '' }}
+    if: ${{ inputs.public_key_run_id == '' && !inputs.relay_result }}
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
