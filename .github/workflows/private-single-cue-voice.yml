@@ -112,41 +112,47 @@ jobs:
             key=private.decrypt(base64.b64decode(incoming['wrapped_key']),oaep)
             plain=AESGCM(key).decrypt(base64.b64decode(incoming['nonce']),base64.b64decode(incoming['ciphertext']),rid.encode())
             plan=json.loads(plain)
+            import subprocess
             from urllib.parse import urlparse
+
             assert str(args.get('archive_audit')).lower()=='true'
-            file_url=plan['archive_url']
-            parsed=urlparse(file_url)
-            if parsed.scheme!='https' or not parsed.hostname.endswith('.oaiusercontent.com'):
-              raise ValueError('Unexpected provider download host')
-            with urlopen(Request(file_url),timeout=60) as f:
-              blob=f.read(100_000_001)
-            if len(blob)>100_000_000:
-              raise ValueError('Archive over size limit')
-            import collections
-            voices=collections.defaultdict(set)
-            files=[]
-            allowed={'Charon','Orus','Callirrhoe','Schedar','Erinome','Vindemiatrix','Rasalgethi','Iapetus','Gacrux','Algieba','Kore','Alnilam','Achird','Achernar','Leda','Algenib','Puck','Aoede','Fenrir','Zephyr','Sulafat','Despina','Pulcherrima','Sadachbia','Sadaltager','Zubenelgenubi','Laomedeia','Autonoe','Enceladus','Umbriel'}
-            def read_map(item):
-              if isinstance(item,list):
-                for child in item: read_map(child)
-              elif isinstance(item,dict):
-                who=item.get('actor') or item.get('speaker') or item.get('character')
-                voice=item.get('voice') or item.get('voiceName')
-                if isinstance(who,str) and len(who)<65 and isinstance(voice,str) and voice in allowed:
-                  voices[who].add(voice)
-                for k,v in item.items():
-                  if isinstance(v,str) and v in allowed and len(k)<65:
-                    voices[k].add(v)
-                  if isinstance(v,(dict,list)): read_map(v)
-            with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-              for item in archive.infolist():
-                name=item.filename
-                files.append(name)
-                if name.lower().endswith('.json') and item.file_size<2_000_000:
-                  try: read_map(json.loads(archive.read(item)))
-                  except (json.JSONDecodeError,UnicodeError): pass
-            (out/'archive_audit.json').write_text(json.dumps({'names':files,'voices':{k:sorted(v) for k,v in voices.items()}},ensure_ascii=False))
-            manifest['status']='complete';save()
+            parsed=urlparse(plan['source'])
+            assert parsed.scheme=='https' and parsed.hostname.endswith('.oaiusercontent.com')
+            source=Path('private-work/source.mp4')
+            with urlopen(Request(plan['source']),timeout=90) as incoming,source.open('wb') as reply:
+              remaining=104_000_000
+              while remaining:
+                chunk=incoming.read(min(remaining,1024*1024))
+                if not chunk:break
+                reply.write(chunk);remaining-=len(chunk)
+            assert source.stat().st_size==101659448, 'Master byte count mismatch'
+            fonts=Path('private-work/fonts');fonts.mkdir()
+            (fonts/'NotoSansThai-Bold.ttf').write_bytes(base64.b64decode(plan['font'],validate=True))
+            Path('private-work/short.ass').write_text(plan['ass'],encoding='utf-8')
+            short=out/'THE_MEMORY_DEALER_EP01_Short.mp4'
+            subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-i',str(source),'-t','28.5',
+              '-vf','crop=606:1080:656:0,scale=1080:1920:flags=lanczos,setsar=1,ass=private-work/short.ass:fontsdir=private-work/fonts',
+              '-af','afade=t=out:st=28.18:d=0.32','-c:v','libx264','-preset','medium','-crf','22','-pix_fmt','yuv420p',
+              '-c:a','aac','-b:a','160k','-movflags','+faststart',str(short)],check=True)
+            subprocess.run(['ffmpeg','-v','error','-xerror','-i',str(short),'-f','null','-'],check=True)
+            metadata=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',str(short)]))
+            video=next(s for s in metadata['streams'] if s['codec_type']=='video')
+            assert (video['width'],video['height'],video['codec_name'])==(1080,1920,'h264')
+            assert any(s['codec_type']=='audio' for s in metadata['streams'])
+            for frame in ['2','10','27']:
+              subprocess.run(['ffmpeg','-v','error','-ss',frame,'-i',str(short),'-vf','scale=360:640','-frames:v','1',str(out/('preview_'+frame+'.jpg'))],check=True)
+            try:
+              subprocess.run(['python3','-m','pip','-q','install','faster-whisper==1.2.1'],check=True)
+              from faster_whisper import WhisperModel
+              import numpy as np
+              pcm=subprocess.check_output(['ffmpeg','-v','error','-i',str(short),'-ac','1','-ar','16000','-f','f32le','pipe:1'])
+              model=WhisperModel('small',device='cpu',compute_type='int8',cpu_threads=4)
+              segments,_=model.transcribe(np.frombuffer(pcm,dtype=np.float32).copy(),language='th',beam_size=4,condition_on_previous_text=False)
+              (out/'Speech_Check.json').write_text(json.dumps([{'start':s.start,'end':s.end,'text':s.text} for s in segments],ensure_ascii=False))
+            except Exception as exc:
+              (out/'Speech_Check.json').write_text(json.dumps({'status':'unavailable','error':type(exc).__name__}))
+            manifest.update(status='complete',duration=float(metadata['format']['duration']),bytes=short.stat().st_size,width=1080,height=1920)
+            save()
           except Exception as e:
             failed=True;detail=e.read(20000).decode(errors='replace') if isinstance(e,HTTPError) else '';manifest.update(status='stopped_without_retry',error_type=type(e).__name__,http_status=getattr(e,'code',None),provider_error_body=detail,error_message=str(e));save()
             print('Stopped without retry: '+type(e).__name__,flush=True)
