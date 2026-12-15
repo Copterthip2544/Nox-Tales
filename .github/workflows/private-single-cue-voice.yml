@@ -131,7 +131,7 @@ jobs:
             Path('private-work/short.ass').write_text(plan['ass'],encoding='utf-8')
             short=out/'THE_MEMORY_DEALER_EP01_Short.mp4'
             subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-i',str(source),'-t','28.5',
-              '-vf','crop=606:1080:656:0,scale=1080:1920:flags=lanczos,setsar=1,ass=private-work/short.ass:fontsdir=private-work/fonts',
+              '-vf','crop=606:1080:x=\'if(between(t,3,12.749),820,656)\':y=0,scale=1080:1920:flags=lanczos,setsar=1,ass=private-work/short.ass:fontsdir=private-work/fonts',
               '-af','afade=t=out:st=28.18:d=0.32','-c:v','libx264','-preset','medium','-crf','22','-pix_fmt','yuv420p',
               '-c:a','aac','-b:a','160k','-movflags','+faststart',str(short)],check=True)
             subprocess.run(['ffmpeg','-v','error','-xerror','-i',str(short),'-f','null','-'],check=True)
@@ -141,16 +141,6 @@ jobs:
             assert any(s['codec_type']=='audio' for s in metadata['streams'])
             for frame in ['2','10','27']:
               subprocess.run(['ffmpeg','-v','error','-ss',frame,'-i',str(short),'-vf','scale=360:640','-frames:v','1',str(out/('preview_'+frame+'.jpg'))],check=True)
-            try:
-              subprocess.run(['python3','-m','pip','-q','install','faster-whisper==1.2.1'],check=True)
-              from faster_whisper import WhisperModel
-              import numpy as np
-              pcm=subprocess.check_output(['ffmpeg','-v','error','-i',str(short),'-ac','1','-ar','16000','-f','f32le','pipe:1'])
-              model=WhisperModel('small',device='cpu',compute_type='int8',cpu_threads=4)
-              segments,_=model.transcribe(np.frombuffer(pcm,dtype=np.float32).copy(),language='th',beam_size=4,condition_on_previous_text=False)
-              (out/'Speech_Check.json').write_text(json.dumps([{'start':s.start,'end':s.end,'text':s.text} for s in segments],ensure_ascii=False))
-            except Exception as exc:
-              (out/'Speech_Check.json').write_text(json.dumps({'status':'unavailable','error':type(exc).__name__}))
             manifest.update(status='complete',duration=float(metadata['format']['duration']),bytes=short.stat().st_size,width=1080,height=1920)
             save()
           except Exception as e:
