@@ -84,48 +84,38 @@ jobs:
             key=private.decrypt(base64.b64decode(incoming['wrapped_key']),oaep)
             plain=AESGCM(key).decrypt(base64.b64decode(incoming['nonce']),base64.b64decode(incoming['ciphertext']),rid.encode())
             plan=json.loads(plain)
-            if plan['model']!='gemini-3.8-flash-tts' or not 1<=len(plan['samples'])<=30:raise ValueError('Invalid bounded plan')
-            for t in plan['samples']:
-              if t['voice'] not in {'Charon','Orus','Callirrhoe','Schedar','Erinome','Vindemiatrix','Rasalgethi','Iapetus','Gacrux','Algieba','Kore','Alnilam','Achird'} or not re.fullmatch('[A-Z0-9_]{1,40}',t['id']) or not 1<=len(t['text'])<=5000:raise ValueError('Invalid cue')
-            manifest.update(status='generating',model=plan['model'],request_id=rid);save()
-            for t in plan['samples']:
-              start=time.monotonic();record={**t,'status':'request_started'};manifest['samples'].append(record);save()
-              if t.get('existing_flac'):
-                import subprocess
-                file=out/(t['id']+'.flac');file.write_bytes(base64.b64decode(t['existing_flac'],validate=True))
-                seconds=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',str(file)]))
-                record.pop('existing_flac',None);record.update(status='complete',file=file.name,duration_seconds=seconds,sha256=hashlib.sha256(file.read_bytes()).hexdigest(),reused=True);save()
-                print(t['id']+' recovered without API call',flush=True);continue
-              turns=t.get('turns') or [{'text':t['text'],'style':t['style'],'speaker':'Voice','voice':t['voice']}]
-              voices={v['speaker']:v['voice'] for v in turns}
-              if len(turns)!=1 or len(voices)!=1:raise ValueError('Exactly one character and one cue per synthesis request required')
-              multi=len(set(voices.values()))>1
-              parts=[{'text':v['text'],'speech_metadata':dict(style=v['style'],**({'speaker':v['speaker']} if multi else {}))} for v in turns]
-              speech={'multiSpeakerVoiceConfig':{'speakerVoiceConfigs':[{'speaker':who,'voiceConfig':{'prebuiltVoiceConfig':{'voiceName':voice}}} for who,voice in voices.items()]}} if multi else {'voiceConfig':{'voice':t['voice']}}
-              payload={'contents':[{'role':'user','parts':parts}],'generationConfig':{'responseModalities':['AUDIO'],'speechConfig':speech}}
-              req=Request('https://generativelanguage.googleapis.com/v1beta/models/'+plan['model']+':generateContent',data=json.dumps(payload,ensure_ascii=False).encode(),headers={'x-goog-api-key':os.environ['GEMINI_API_KEY'],'Content-Type':'application/json'},method='POST')
-              with urlopen(req,timeout=180) as response:result=json.load(response)
-              cs=result.get('candidates',[])
-              if len(cs)!=1 or cs[0].get('finishReason')!='STOP':raise ValueError('Incomplete generation')
-              aa=[p['inlineData'] for p in cs[0].get('content',{}).get('parts',[]) if 'inlineData' in p]
-              if len(aa)!=1:raise ValueError('Expected one audio payload')
-              raw=base64.b64decode(aa[0]['data'],validate=True)
-              if raw[:4]!=b'RIFF' or raw[8:12]!=b'WAVE':raise ValueError('Expected WAV, refusing guessed PCM settings')
-              with wave.open(io.BytesIO(raw),'rb') as w:
-                seconds=w.getnframes()/w.getframerate()
-                if seconds<=0:raise ValueError('Empty audio')
-              import subprocess
-              wavfile=out/(t['id']+'.wav');wavfile.write_bytes(raw);file=out/(t['id']+'.flac')
-              subprocess.run(['ffmpeg','-v','error','-y','-i',str(wavfile),'-c:a','flac',str(file)],check=True)
-              wavfile.unlink()
-              record.update(status='complete',file=file.name,duration_seconds=seconds,sha256=hashlib.sha256(file.read_bytes()).hexdigest());save()
-              print(t['id']+' complete '+str(round(seconds,2))+' seconds',flush=True)
-              if t!=plan['samples'][-1]:time.sleep(max(0,14.5-(time.monotonic()-start)))
-            for record in manifest['samples']:
-              turn=record['turns'][0]
-              record['cue_alignment']=[{'cue_id':turn['cue_id'],'speaker':turn['speaker'],'voice':turn['voice'],'text':turn['text'],'start':0.0,'end':record['duration_seconds'],'method':'entire isolated single-cue audio; no internal cuts'}]
-              record['alignment_status']='complete';save()
-            manifest['status']='complete';manifest['alignment_status']='complete';save()
+            assert 0 < len(plan['samples']) <= 8
+            manifest.update(status='transcribing',model='gemini-3.8-flash')
+            save()
+            for sample in plan['samples']:
+              ident=sample['id']
+              assert re.fullmatch('[A-Z0-9_]{1,40}',ident)
+              speech=sample['flac']
+              assert isinstance(speech,str) and len(speech)<750000
+              prompt=(
+                'Transcribe this complete Thai audio verbatim, in Thai. Listen from the first word until the end. '
+                'Write every clearly spoken word, including the ending. Do not summarize or improve the wording. '
+                'Do not guess missing words. Output only the spoken Thai with [ไม่ชัด] for any unintelligible portion. '
+                'Some names may be วินเซนต์, แดเนียล, มายา, เอเลนอร์, ครอส, ลีอา or ออร์ฟิอุส.'
+              )
+              body={'contents':[{'role':'user','parts':[{'text':prompt},
+                    {'inlineData':{'mimeType':'audio/flac','data':speech}}]}],
+                    'generationConfig':{'temperature':0,'maxOutputTokens':2048}}
+              url='https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent'
+              req=Request(url,data=json.dumps(body,ensure_ascii=False).encode(),
+                  headers={'x-goog-api-key':os.environ['GEMINI_API_KEY'],'Content-Type':'application/json'},method='POST')
+              try:
+                with urlopen(req,timeout=90) as response:doc=json.load(response)
+                resp=doc['candidates'][0]
+                spoken=''.join(p['text'] for p in resp.get('content',{}).get('parts',[]) if 'text' in p and not p.get('thought'))
+                status='transcribed' if spoken and resp.get('finishReason')=='STOP' else 'incomplete'
+                manifest['samples'].append({'id':ident,'status':status,'heard':spoken})
+              except Exception as e:
+                manifest['samples'].append({'id':ident,'status':'error','http_status':getattr(e,'code',None),'error_type':type(e).__name__})
+              save()
+              time.sleep(2)
+            manifest['status']='complete'
+            save()
           except Exception as e:
             failed=True;detail=e.read(20000).decode(errors='replace') if isinstance(e,HTTPError) else '';manifest.update(status='stopped_without_retry',error_type=type(e).__name__,http_status=getattr(e,'code',None),provider_error_body=detail,error_message=str(e));save()
             print('Stopped without retry: '+type(e).__name__,flush=True)
@@ -136,6 +126,9 @@ jobs:
             key=secrets.token_bytes(32);nonce=secrets.token_bytes(12)
             envelope={'request_id':rid,'wrapped_key':base64.b64encode(public.encrypt(key,oaep)).decode(),'nonce':base64.b64encode(nonce).decode(),'ciphertext':base64.b64encode(AESGCM(key).encrypt(nonce,stream.getvalue(),rid.encode())).decode()}
             Path('encrypted-scene-result.json').write_text(json.dumps(envelope))
+            wire=base64.b64encode(Path('encrypted-scene-result.json').read_bytes()).decode()
+            for i in range(0,len(wire),2048):
+              print(f'LONG_QA_RESULT_{i//2048:05d}='+wire[i:i+2048],flush=True)
           if failed:raise SystemExit(1)
           PY
       - name: Retain encrypted audio only
