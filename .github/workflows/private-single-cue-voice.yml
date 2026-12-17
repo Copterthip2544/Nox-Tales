@@ -83,49 +83,99 @@ jobs:
             if incoming is None:raise TimeoutError('Encrypted request did not arrive')
             key=private.decrypt(base64.b64decode(incoming['wrapped_key']),oaep)
             plain=AESGCM(key).decrypt(base64.b64decode(incoming['nonce']),base64.b64decode(incoming['ciphertext']),rid.encode())
+            from concurrent.futures import ThreadPoolExecutor
+            from urllib.parse import urlparse
+            from html import unescape
+            import subprocess
+            from collections import Counter
+
             plan=json.loads(plain)
-            if plan['model']!='gemini-3.8-flash-tts' or not 1<=len(plan['samples'])<=30:raise ValueError('Invalid bounded plan')
-            for t in plan['samples']:
-              if t['voice'] not in {'Charon','Orus','Callirrhoe','Schedar','Erinome','Vindemiatrix','Rasalgethi','Iapetus','Gacrux','Algieba','Kore','Alnilam','Achird'} or not re.fullmatch('[A-Z0-9_]{1,40}',t['id']) or not 1<=len(t['text'])<=5000:raise ValueError('Invalid cue')
-            manifest.update(status='generating',model=plan['model'],request_id=rid);save()
-            for t in plan['samples']:
-              start=time.monotonic();record={**t,'status':'request_started'};manifest['samples'].append(record);save()
-              if t.get('existing_flac'):
-                import subprocess
-                file=out/(t['id']+'.flac');file.write_bytes(base64.b64decode(t['existing_flac'],validate=True))
-                seconds=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',str(file)]))
-                record.pop('existing_flac',None);record.update(status='complete',file=file.name,duration_seconds=seconds,sha256=hashlib.sha256(file.read_bytes()).hexdigest(),reused=True);save()
-                print(t['id']+' recovered without API call',flush=True);continue
-              turns=t.get('turns') or [{'text':t['text'],'style':t['style'],'speaker':'Voice','voice':t['voice']}]
-              voices={v['speaker']:v['voice'] for v in turns}
-              if len(turns)!=1 or len(voices)!=1:raise ValueError('Exactly one character and one cue per synthesis request required')
-              multi=len(set(voices.values()))>1
-              parts=[{'text':v['text'],'speech_metadata':dict(style=v['style'],**({'speaker':v['speaker']} if multi else {}))} for v in turns]
-              speech={'multiSpeakerVoiceConfig':{'speakerVoiceConfigs':[{'speaker':who,'voiceConfig':{'prebuiltVoiceConfig':{'voiceName':voice}}} for who,voice in voices.items()]}} if multi else {'voiceConfig':{'voice':t['voice']}}
-              payload={'contents':[{'role':'user','parts':parts}],'generationConfig':{'responseModalities':['AUDIO'],'speechConfig':speech}}
-              req=Request('https://generativelanguage.googleapis.com/v1beta/models/'+plan['model']+':generateContent',data=json.dumps(payload,ensure_ascii=False).encode(),headers={'x-goog-api-key':os.environ['GEMINI_API_KEY'],'Content-Type':'application/json'},method='POST')
-              with urlopen(req,timeout=180) as response:result=json.load(response)
-              cs=result.get('candidates',[])
-              if len(cs)!=1 or cs[0].get('finishReason')!='STOP':raise ValueError('Incomplete generation')
-              aa=[p['inlineData'] for p in cs[0].get('content',{}).get('parts',[]) if 'inlineData' in p]
-              if len(aa)!=1:raise ValueError('Expected one audio payload')
-              raw=base64.b64decode(aa[0]['data'],validate=True)
-              if raw[:4]!=b'RIFF' or raw[8:12]!=b'WAVE':raise ValueError('Expected WAV, refusing guessed PCM settings')
-              with wave.open(io.BytesIO(raw),'rb') as w:
-                seconds=w.getnframes()/w.getframerate()
-                if seconds<=0:raise ValueError('Empty audio')
-              import subprocess
-              wavfile=out/(t['id']+'.wav');wavfile.write_bytes(raw);file=out/(t['id']+'.flac')
-              subprocess.run(['ffmpeg','-v','error','-y','-i',str(wavfile),'-c:a','flac',str(file)],check=True)
-              wavfile.unlink()
-              record.update(status='complete',file=file.name,duration_seconds=seconds,sha256=hashlib.sha256(file.read_bytes()).hexdigest());save()
-              print(t['id']+' complete '+str(round(seconds,2))+' seconds',flush=True)
-              if t!=plan['samples'][-1]:time.sleep(max(0,14.5-(time.monotonic()-start)))
-            for record in manifest['samples']:
-              turn=record['turns'][0]
-              record['cue_alignment']=[{'cue_id':turn['cue_id'],'speaker':turn['speaker'],'voice':turn['voice'],'text':turn['text'],'start':0.0,'end':record['duration_seconds'],'method':'entire isolated single-cue audio; no internal cuts'}]
-              record['alignment_status']='complete';save()
-            manifest['status']='complete';manifest['alignment_status']='complete';save()
+            known={
+              'room':('146435','pushkin',7), 'chair':('218316','SpliceSound',5),
+              'cup':('218333','SpliceSound',4), 'jar':('235488','ekfink',4),
+              'rain':('342901','dggrunzweig',14), 'pad':('411593','Stohgs',35),
+              'mystery':('494319','dlolbful',35), 'suspense':('504616','NeoSpica',35),
+              'steps':('553225','NachtmahrTV',5), 'pop':('578640','-GeorgeDiamond-',4),
+              'paper':('632116','MarcelWagner',6), 'siren':('717560','TRP',6),
+              'phone':('730939','SoundBiterSFX',4), 'strings':('839571','CVLTIV8R',35),
+              'pen':('841413','hanasmusic',5), 'bell':('879802','Qvantor',5),
+              'shimmer':('880769','Qvantor',5)
+            }
+            categories={'room','cup','jar','rain','pad','mystery','suspense','steps','pop','paper','siren','phone','strings','pen','bell','shimmer'}
+            music={'pad','mystery','suspense','strings'}
+            headers={'User-Agent':'Mozilla/5.0','Accept':'text/html,application/xhtml+xml,*/*;q=0.7'}
+            audit={}
+            def transcode(source,k):
+              channels=2 if k in music else 1
+              target=out/(k+'.opus')
+              subprocess.run(['ffmpeg','-v','error','-y','-i',str(source),'-t',str(known[k][2]),'-ar','48000','-ac',str(channels),
+                                '-c:a','libopus','-b:a','52k' if channels==2 else '30k',str(target)],check=True)
+              return target.name
+            def page(k):
+              ident,author,_=known[k]
+              url=f'https://freesound.org/people/{author}/sounds/{ident}/'
+              result={'id':ident,'url':url,'author':author}
+              try:
+                with urlopen(Request(url,headers=headers),timeout=18) as resp:
+                  html=unescape(resp.read(1_250_000).decode('utf-8',errors='replace')).replace('\\/','/')
+                cc0=re.search(r'creativecommons\.org/(?:publicdomain/zero|licenses/zero)/1\.0',html,flags=re.I)
+                if not cc0: raise ValueError('CC0 marker missing on sound page')
+                previews=re.findall(r'https?://(?:cdn|www)\.freesound\.org/previews/[^"\s<>]+',html)
+                previews=[x.split('?',1)[0] for x in previews if re.search(rf'/{ident}_[^/]+\.(?:mp3|ogg)(?:[?#]|$)',x,re.I)]
+                if not previews:
+                  path=re.findall(rf'/previews/\d+/{ident}_[^"\s<>]+\.(?:mp3|ogg)',html,re.I)
+                  previews=['https://cdn.freesound.org'+p for p in path]
+                if not previews: raise ValueError('Official preview URL missing')
+                ranked=sorted(set(previews),key=lambda x:('hq' not in x,not x.endswith('.mp3')))
+                p=Path('private-work')/(k+'-original'+Path(ranked[0]).suffix)
+                with urlopen(Request(ranked[0],headers={'User-Agent':'Mozilla/5.0'}),timeout=18) as resp:
+                  parsed=urlparse(resp.geturl())
+                  assert parsed.hostname in {'cdn.freesound.org','www.freesound.org','freesound.org'}
+                  p.write_bytes(resp.read(8_000_001))
+                assert 100 < p.stat().st_size <= 8_000_000
+                result.update(file=transcode(p,k),via='Freesound preview',license='CC0 1.0',preview=ranked[0])
+              except Exception as exc: result.update(error=type(exc).__name__,reason=str(exc)[:160])
+              return k,result
+            with ThreadPoolExecutor(max_workers=8) as pool:
+              audit=dict(pool.map(page,sorted(categories)))
+            missing={k for k,a in audit.items() if not a.get('file')}
+            archive_issue=None
+            if missing and plan.get('archive_url'):
+              try:
+                parsed=urlparse(plan['archive_url'])
+                assert parsed.scheme=='https' and parsed.hostname.endswith('.oaiusercontent.com')
+                p=Path('private-work/production.zip')
+                with urlopen(Request(plan['archive_url']),timeout=100) as resp,p.open('wb') as f:
+                  while chunk:=resp.read(1024*1024):
+                    f.write(chunk)
+                    if f.tell()>95_000_000: raise ValueError('Archive exceeds known bound')
+                assert p.stat().st_size==84340359
+                synonyms={'roomtone':'room','rainwindowclosed':'rain','mysteriousambientpadloop':'pad','mysteriousambient':'mystery',
+                          'softsuspense':'suspense','handlingaletter':'paper','oldglassjar':'jar','glassjarsetontable':'jar','smallbottlepop':'pop',
+                          'doorbelldingdong':'bell','magicshimmerswell':'shimmer','contemplativestringloop':'strings',
+                          'glasscuppickup':'cup','footstepsonwood':'steps','fountainpen':'pen','phonevibrating':'phone','sirenambulance':'siren'}
+                with zipfile.ZipFile(p) as z:
+                  audio_members=[e.filename for e in z.infolist() if Path(e.filename).suffix.lower() in {'.wav','.flac','.mp3','.m4a','.ogg','.opus','.aac'}]
+                  for e in z.infolist():
+                    title=Path(e.filename).name
+                    if e.filename not in audio_members or e.file_size>25_000_000: continue
+                    k=next((key for key,(ident,_,__) in known.items() if ident in title),None)
+                    if k is None:
+                      clean=''.join(c for c in title.lower() if c.isalnum())
+                      k=next((v for s,v in synonyms.items() if s in clean),None)
+                    if k not in missing: continue
+                    source=Path('private-work')/(k+'-archive'+Path(title).suffix)
+                    source.write_bytes(z.read(e))
+                    audit[k].update(file=transcode(source,k),license='CC0 1.0',via='Part 1 Freesound archive',source_in_archive=e.filename)
+                    missing.remove(k)
+              except Exception as exc: archive_issue={'error':type(exc).__name__}
+            else:
+              audio_members=[]
+            (out/'sound_report.json').write_text(json.dumps({'sources':audit,'archive_issue':archive_issue,'archive_audio_names':locals().get('audio_members',[])},ensure_ascii=False))
+            found=[k for k,a in audit.items() if a.get('file')]
+            manifest.update(status='complete',matched=found,missing=sorted(missing))
+            save()
+            print('Official or archived CC0 sources acquired:',len(found),flush=True)
           except Exception as e:
             failed=True;detail=e.read(20000).decode(errors='replace') if isinstance(e,HTTPError) else '';manifest.update(status='stopped_without_retry',error_type=type(e).__name__,http_status=getattr(e,'code',None),provider_error_body=detail,error_message=str(e));save()
             print('Stopped without retry: '+type(e).__name__,flush=True)
