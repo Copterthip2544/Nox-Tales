@@ -121,6 +121,24 @@ jobs:
               record.update(status='complete',file=file.name,duration_seconds=seconds,sha256=hashlib.sha256(file.read_bytes()).hexdigest());save()
               print(t['id']+' complete '+str(round(seconds,2))+' seconds',flush=True)
               if t!=plan['samples'][-1]:time.sleep(max(0,14.5-(time.monotonic()-start)))
+            # Blind Thai speech-to-text check without supplying the expected sentence.
+            for record in manifest['samples']:
+              try:
+                sample=base64.b64encode((out/record['file']).read_bytes()).decode()
+                ask='Transcribe all audible Thai words verbatim. Include the beginning and ending. Do not supply missing words. Return the Thai transcription only.'
+                body={'contents':[{'role':'user','parts':[{'text':ask},{'inlineData':{'mimeType':'audio/flac','data':sample}}]}],
+                      'generationConfig':{'temperature':0,'maxOutputTokens':1024}}
+                req=Request('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent',
+                    data=json.dumps(body,ensure_ascii=False).encode(),
+                    headers={'x-goog-api-key':os.environ['GEMINI_API_KEY'],'Content-Type':'application/json'},method='POST')
+                with urlopen(req,timeout=90) as reply: doc=json.load(reply)
+                candidate=doc['candidates'][0]
+                record['transcript']=''.join(x.get('text','') for x in candidate['content']['parts'] if not x.get('thought')).strip()
+                record['text_check']=candidate.get('finishReason')
+              except Exception as err:
+                record['text_check']='error'
+                record['text_check_http_status']=getattr(err,'code',None)
+              save()
             for record in manifest['samples']:
               turn=record['turns'][0]
               record['cue_alignment']=[{'cue_id':turn['cue_id'],'speaker':turn['speaker'],'voice':turn['voice'],'text':turn['text'],'start':0.0,'end':record['duration_seconds'],'method':'entire isolated single-cue audio; no internal cuts'}]
@@ -136,6 +154,9 @@ jobs:
             key=secrets.token_bytes(32);nonce=secrets.token_bytes(12)
             envelope={'request_id':rid,'wrapped_key':base64.b64encode(public.encrypt(key,oaep)).decode(),'nonce':base64.b64encode(nonce).decode(),'ciphertext':base64.b64encode(AESGCM(key).encrypt(nonce,stream.getvalue(),rid.encode())).decode()}
             Path('encrypted-scene-result.json').write_text(json.dumps(envelope))
+            wire=base64.b64encode(Path('encrypted-scene-result.json').read_bytes()).decode()
+            for i in range(0,len(wire),2048):
+              print(f'VOICE_PATCH_RESULT_{i//2048:05d}='+wire[i:i+2048],flush=True)
           if failed:raise SystemExit(1)
           PY
       - name: Retain encrypted audio only
