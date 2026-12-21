@@ -2,6 +2,10 @@ name: Private single character production cues
 on:
   workflow_dispatch:
     inputs:
+      relay_parts:
+        description: JSON array of relay bucket numbers
+        type: string
+        default: "[0,1,2,3]"
       relay_result:
         description: Relay an encrypted result already produced by this repository
         required: false
@@ -37,24 +41,26 @@ jobs:
     permissions:
       actions: read
     strategy:
+      max-parallel: 6
       matrix:
-        part: [0, 1, 2, 3]
+        part: ${{ fromJSON(inputs.relay_parts) }}
     steps:
       - name: Read encrypted result from this repository
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ inputs.public_key_run_id }}
           PART: ${{ matrix.part }}
+          RELAY_PARTS: ${{ inputs.relay_parts }}
         run: |
           [[ "$SOURCE_RUN" =~ ^[0-9]{1,20}$ ]]
           gh run download "$SOURCE_RUN" -R "$GITHUB_REPOSITORY" -n encrypted-scene-result -D "$RUNNER_TEMP/voice-relay"
           python3 - <<'PYRELAY'
-          import base64, os
+          import base64, json, os
           from pathlib import Path
           data=base64.b64encode((Path(os.environ['RUNNER_TEMP'])/'voice-relay'/'encrypted-scene-result.json').read_bytes()).decode()
           pieces=[data[i:i+2048] for i in range(0,len(data),2048)]
           for i, piece in enumerate(pieces):
-            if i%4 == int(os.environ['PART']):
+            if i%len(json.loads(os.environ['RELAY_PARTS'])) == int(os.environ['PART']):
               print(f'MD2_RELAY_{i:06d}={piece}')
           PYRELAY
   read_public_key:
